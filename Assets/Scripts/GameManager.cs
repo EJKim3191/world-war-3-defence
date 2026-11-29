@@ -1,0 +1,398 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace WW3D
+{
+    /// <summary>
+    /// Battle prototype: summon random units, merge 3 of a kind into a random unit of the next tier,
+    /// and survive waves of enemies circling the board. Lose when too many enemies are alive at once.
+    /// </summary>
+    public class GameManager : MonoBehaviour
+    {
+        public static GameManager I { get; private set; }
+        public Vector3[] Path { get; private set; }
+        public bool Playing => state == State.Playing;
+
+        enum State { Playing, Won, Lost }
+
+        const int Cols = 7, Rows = 3;
+        const float SlotSpacing = 2f;
+        const float GuiRefHeight = 720f, TopBar = 44f, BottomBar = 76f;
+
+        readonly List<Enemy> enemies = new List<Enemy>();
+        readonly Stack<Enemy> enemyPool = new Stack<Enemy>();
+        readonly List<Projectile> allProjectiles = new List<Projectile>();
+        readonly Stack<Projectile> projectilePool = new Stack<Projectile>();
+
+        Camera cam;
+        Transform enemyRoot, unitRoot, projectileRoot;
+        Vector3[] slotPos;
+        Unit[] slots;
+        Transform selectionRing;
+
+        State state;
+        int gold, wave, summonCount, spawnLeft, spawnIdCounter, enemyWeight, selected = -1;
+        float waveTimer, spawnTimer, messageTimer;
+        string message = "";
+        GUIStyle hudStyle, labelStyle, bigStyle, buttonStyle;
+
+        void Awake()
+        {
+            I = this;
+            SetupCamera();
+            BuildBoard();
+            ResetGame();
+        }
+
+        void SetupCamera()
+        {
+            cam = Camera.main;
+            if (cam == null)
+            {
+                var go = new GameObject("Main Camera") { tag = "MainCamera" };
+                cam = go.AddComponent<Camera>();
+            }
+            cam.orthographic = true;
+            cam.orthographicSize = 6.2f;
+            cam.transform.position = new Vector3(0, 0, -10);
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.16f, 0.22f, 0.16f);
+        }
+
+        void BuildBoard()
+        {
+            enemyRoot = new GameObject("Enemies").transform;
+            unitRoot = new GameObject("Units").transform;
+            projectileRoot = new GameObject("Projectiles").transform;
+            var board = new GameObject("Board").transform;
+
+            const float px = 8f, py = 4.4f;
+            Path = new[] { new Vector3(-px, py), new Vector3(px, py), new Vector3(px, -py), new Vector3(-px, -py) };
+            var road = new Color(0.36f, 0.30f, 0.22f);
+            SpriteFactory.Create("RoadTop", board, SpriteFactory.Square, road, -10, new Vector3(0, py), new Vector3(2 * px + 1, 1, 1));
+            SpriteFactory.Create("RoadBottom", board, SpriteFactory.Square, road, -10, new Vector3(0, -py), new Vector3(2 * px + 1, 1, 1));
+            SpriteFactory.Create("RoadLeft", board, SpriteFactory.Square, road, -10, new Vector3(-px, 0), new Vector3(1, 2 * py + 1, 1));
+            SpriteFactory.Create("RoadRight", board, SpriteFactory.Square, road, -10, new Vector3(px, 0), new Vector3(1, 2 * py + 1, 1));
+
+            slotPos = new Vector3[Cols * Rows];
+            slots = new Unit[slotPos.Length];
+            for (int r = 0; r < Rows; r++)
+            for (int c = 0; c < Cols; c++)
+            {
+                var p = new Vector3((c - (Cols - 1) / 2f) * SlotSpacing, (r - (Rows - 1) / 2f) * SlotSpacing);
+                slotPos[r * Cols + c] = p;
+                SpriteFactory.Create("Slot", board, SpriteFactory.Square, new Color(0, 0, 0, 0.25f), -5, p, new Vector3(1.6f, 1.6f, 1));
+            }
+
+            selectionRing = SpriteFactory.Create("Selection", board, SpriteFactory.Square, new Color(1f, 0.9f, 0.2f), 1,
+                Vector3.zero, new Vector3(1.45f, 1.45f, 1)).transform;
+            selectionRing.gameObject.SetActive(false);
+        }
+
+        void ResetGame()
+        {
+            for (int i = enemies.Count - 1; i >= 0; i--) ReleaseEnemy(enemies[i]);
+            foreach (var p in allProjectiles) Release(p);
+            for (int i = 0; i < slots.Length; i++) RemoveUnit(i);
+            Select(-1);
+
+            state = State.Playing;
+            gold = GameConfig.StartGold;
+            wave = 0;
+            summonCount = 0;
+            spawnLeft = 0;
+            enemyWeight = 0;
+            waveTimer = GameConfig.FirstWaveDelay;
+            ShowMessage("유닛을 소환해서 방어선을 준비하세요 (Space: 소환)");
+        }
+
+        // ---------------------------------------------------------------- loop
+
+        void Update()
+        {
+            if (state != State.Playing) return;
+            float dt = Time.deltaTime;
+            messageTimer -= dt;
+
+            if (wave < GameConfig.FinalWave)
+            {
+                waveTimer -= dt;
+                if (waveTimer <= 0f) StartNextWave();
+            }
+
+            if (spawnLeft > 0)
+            {
+                spawnTimer -= dt;
+                if (spawnTimer <= 0f)
+                {
+                    SpawnEnemy();
+                    spawnLeft--;
+                    spawnTimer = GameConfig.SpawnInterval;
+                }
+            }
+
+            if (enemyWeight >= GameConfig.EnemyLimit) state = State.Lost;
+            else if (wave >= GameConfig.FinalWave && spawnLeft == 0 && enemies.Count == 0) state = State.Won;
+        }
+
+        void StartNextWave()
+        {
+            wave++;
+            waveTimer = GameConfig.WaveDuration;
+            spawnLeft = GameConfig.IsBossWave(wave) ? 1 : GameConfig.EnemiesPerWave;
+            spawnTimer = 0f;
+            gold += GameConfig.WaveStartBonus;
+            ShowMessage(GameConfig.IsBossWave(wave) ? $"웨이브 {wave}: 보스 등장!"
+                : GameConfig.IsArmoredWave(wave) ? $"웨이브 {wave}: 기갑 부대 (대전차병이 효과적)"
+                : $"웨이브 {wave}");
+        }
+
+        void SpawnEnemy()
+        {
+            var e = enemyPool.Count > 0 ? enemyPool.Pop() : Enemy.Create(enemyRoot);
+            bool boss = GameConfig.IsBossWave(wave);
+            bool armored = boss || GameConfig.IsArmoredWave(wave);
+            float hp = GameConfig.EnemyHp(wave) * (boss ? 30f : armored ? 1.5f : 1f);
+            float speed = boss ? 0.9f : armored ? 1.1f : 1.6f;
+            e.Init(Path[0], hp, speed, armored, boss, ++spawnIdCounter);
+            enemies.Add(e);
+            enemyWeight += boss ? GameConfig.BossWeight : 1;
+        }
+
+        // ---------------------------------------------------------------- combat API
+
+        public Enemy FindTarget(Vector3 from, float range)
+        {
+            Enemy best = null;
+            float bestSq = range * range;
+            for (int i = 0; i < enemies.Count; i++)
+            {
+                float d = (enemies[i].transform.position - from).sqrMagnitude;
+                if (d <= bestSq) { bestSq = d; best = enemies[i]; }
+            }
+            return best;
+        }
+
+        public void Fire(Unit u, Enemy target)
+        {
+            Projectile p;
+            if (projectilePool.Count > 0) p = projectilePool.Pop();
+            else { p = Projectile.Create(projectileRoot); allProjectiles.Add(p); }
+            var def = GameConfig.Units[(int)u.Type];
+            p.Init(u.transform.position, target, GameConfig.Damage(u.Type, u.Tier), def.splash, def.antiArmor);
+        }
+
+        public void Splash(Vector3 center, float radius, float dmg, bool antiArmor)
+        {
+            float sq = radius * radius;
+            // Backwards: a kill removes the current element only, which is safe here.
+            for (int i = enemies.Count - 1; i >= 0; i--)
+                if ((enemies[i].transform.position - center).sqrMagnitude <= sq)
+                    enemies[i].TakeDamage(dmg, antiArmor);
+        }
+
+        public void OnEnemyKilled(Enemy e)
+        {
+            gold += e.Boss ? GameConfig.BossReward : GameConfig.KillReward;
+            ReleaseEnemy(e);
+        }
+
+        void ReleaseEnemy(Enemy e)
+        {
+            if (!enemies.Remove(e)) return;
+            enemyWeight -= e.Boss ? GameConfig.BossWeight : 1;
+            e.gameObject.SetActive(false);
+            enemyPool.Push(e);
+        }
+
+        public void Release(Projectile p)
+        {
+            if (!p.gameObject.activeSelf) return;
+            p.gameObject.SetActive(false);
+            projectilePool.Push(p);
+        }
+
+        // ---------------------------------------------------------------- units
+
+        int SummonCost => GameConfig.SummonBaseCost + summonCount * GameConfig.SummonCostStep;
+
+        void Summon()
+        {
+            if (state != State.Playing) return;
+            int slot = System.Array.IndexOf(slots, null);
+            if (slot < 0) { ShowMessage("빈 자리가 없어요. 조합하거나 판매하세요."); return; }
+            if (gold < SummonCost) { ShowMessage("골드가 부족해요."); return; }
+            gold -= SummonCost;
+            summonCount++;
+            int tier = Random.value < GameConfig.SummonTier1Chance ? 1 : 0;
+            PlaceUnit(slot, RandomType(), tier);
+            if (tier > 0) ShowMessage("행운! 희귀 유닛이 소환됐어요.");
+        }
+
+        static UnitType RandomType() => (UnitType)Random.Range(0, GameConfig.Units.Length);
+
+        void PlaceUnit(int slot, UnitType type, int tier)
+        {
+            RemoveUnit(slot);
+            slots[slot] = Unit.Create(unitRoot, type, tier, slotPos[slot]);
+        }
+
+        void RemoveUnit(int slot)
+        {
+            if (slots[slot] == null) return;
+            Destroy(slots[slot].gameObject);
+            slots[slot] = null;
+        }
+
+        List<int> MatchingSlots(int slot)
+        {
+            var result = new List<int>();
+            var u = slots[slot];
+            if (u == null) return result;
+            result.Add(slot);
+            for (int i = 0; i < slots.Length; i++)
+                if (i != slot && slots[i] != null && slots[i].Type == u.Type && slots[i].Tier == u.Tier)
+                    result.Add(i);
+            return result;
+        }
+
+        bool CanMerge(int slot) =>
+            slot >= 0 && slots[slot] != null && slots[slot].Tier < GameConfig.MaxTier
+            && MatchingSlots(slot).Count >= GameConfig.MergeCount;
+
+        void Merge()
+        {
+            if (!CanMerge(selected)) return;
+            var match = MatchingSlots(selected);
+            int newTier = slots[selected].Tier + 1;
+            for (int i = 0; i < GameConfig.MergeCount; i++) RemoveUnit(match[i]);
+            var type = RandomType();
+            PlaceUnit(selected, type, newTier);
+            ShowMessage($"조합 성공: {GameConfig.TierNames[newTier]} {GameConfig.Units[(int)type].name}");
+            Select(CanMerge(selected) ? selected : -1);
+        }
+
+        void Sell()
+        {
+            if (selected < 0 || slots[selected] == null) return;
+            gold += GameConfig.SellValue(slots[selected].Tier);
+            RemoveUnit(selected);
+            Select(-1);
+        }
+
+        void Select(int slot)
+        {
+            selected = slot;
+            selectionRing.gameObject.SetActive(slot >= 0);
+            if (slot >= 0) selectionRing.position = slotPos[slot];
+        }
+
+        void HandleBoardClick(Vector2 screenPos)
+        {
+            Vector3 w = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
+            int hit = -1;
+            for (int i = 0; i < slotPos.Length; i++)
+                if (Mathf.Abs(w.x - slotPos[i].x) < 0.9f && Mathf.Abs(w.y - slotPos[i].y) < 0.9f) { hit = i; break; }
+
+            if (hit < 0 || hit == selected) { Select(-1); return; }
+            if (slots[hit] != null) { Select(hit); return; }
+            if (selected >= 0)
+            {
+                // Move the selected unit into the empty slot.
+                slots[hit] = slots[selected];
+                slots[selected] = null;
+                slots[hit].transform.position = slotPos[hit];
+            }
+            Select(-1);
+        }
+
+        void ShowMessage(string text)
+        {
+            message = text;
+            messageTimer = 3f;
+        }
+
+        // ---------------------------------------------------------------- UI (IMGUI: no assets or packages needed)
+
+        void OnGUI()
+        {
+            Event e = Event.current;
+            Vector2 rawMouse = e.mousePosition; // read before scaling the GUI matrix
+            float s = Screen.height / GuiRefHeight;
+            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(s, s, 1));
+            float w = Screen.width / s;
+            EnsureStyles();
+
+            // Unit labels
+            for (int i = 0; i < slots.Length; i++)
+            {
+                var u = slots[i];
+                if (u == null) continue;
+                Vector3 sp = cam.WorldToScreenPoint(u.transform.position);
+                var r = new Rect(sp.x / s - 40, (Screen.height - sp.y) / s - 18, 80, 36);
+                GUI.Label(r, $"{GameConfig.Units[(int)u.Type].name}\n{GameConfig.TierNames[u.Tier]}", labelStyle);
+            }
+
+            // Top HUD
+            GUI.Box(new Rect(0, 0, w, TopBar), GUIContent.none);
+            string next = wave < GameConfig.FinalWave ? $"다음 웨이브 {Mathf.CeilToInt(waveTimer)}초" : "마지막 웨이브";
+            GUI.Label(new Rect(16, 8, w - 32, 30),
+                $"웨이브 {wave}/{GameConfig.FinalWave}     {next}     골드 {gold}     적 {enemyWeight}/{GameConfig.EnemyLimit}",
+                hudStyle);
+
+            // Bottom buttons
+            GUI.Box(new Rect(0, GuiRefHeight - BottomBar, w, BottomBar), GUIContent.none);
+            float bx = w / 2 - 250, by = GuiRefHeight - BottomBar + 12;
+            GUI.enabled = state == State.Playing;
+            if (GUI.Button(new Rect(bx, by, 160, 52), $"소환 ({SummonCost}G)", buttonStyle)) Summon();
+            GUI.enabled = state == State.Playing && CanMerge(selected);
+            if (GUI.Button(new Rect(bx + 170, by, 160, 52), "조합 (3개)", buttonStyle)) Merge();
+            bool hasSel = selected >= 0 && slots[selected] != null;
+            GUI.enabled = state == State.Playing && hasSel;
+            string sell = hasSel ? $"판매 (+{GameConfig.SellValue(slots[selected].Tier)}G)" : "판매";
+            if (GUI.Button(new Rect(bx + 340, by, 160, 52), sell, buttonStyle)) Sell();
+            GUI.enabled = true;
+
+            if (messageTimer > 0f)
+                GUI.Label(new Rect(0, TopBar + 10, w, 30), message, bigStyle);
+
+            if (state != State.Playing)
+            {
+                var box = new Rect(w / 2 - 200, GuiRefHeight / 2 - 90, 400, 180);
+                GUI.Box(box, GUIContent.none);
+                GUI.Label(new Rect(box.x, box.y + 25, box.width, 40),
+                    state == State.Won ? "승리! 모든 웨이브를 막았어요" : $"패배: 웨이브 {wave}에서 방어선 붕괴", bigStyle);
+                if (GUI.Button(new Rect(box.x + 120, box.y + 100, 160, 52), "다시 시작", buttonStyle)) ResetGame();
+            }
+
+            // Board clicks and shortcuts (anything the buttons above did not consume)
+            if (e.type == EventType.MouseDown && e.button == 0 && state == State.Playing)
+            {
+                float gy = rawMouse.y / s;
+                if (gy > TopBar && gy < GuiRefHeight - BottomBar)
+                {
+                    HandleBoardClick(new Vector2(rawMouse.x, Screen.height - rawMouse.y));
+                    e.Use();
+                }
+            }
+            else if (e.type == EventType.KeyDown && state == State.Playing)
+            {
+                if (e.keyCode == KeyCode.Space) { Summon(); e.Use(); }
+                else if (e.keyCode == KeyCode.M) { Merge(); e.Use(); }
+                else if (e.keyCode == KeyCode.S) { Sell(); e.Use(); }
+            }
+        }
+
+        void EnsureStyles()
+        {
+            if (hudStyle != null) return;
+            hudStyle = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold };
+            hudStyle.normal.textColor = Color.white;
+            labelStyle = new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+            labelStyle.normal.textColor = Color.black;
+            bigStyle = new GUIStyle(GUI.skin.label) { fontSize = 22, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+            bigStyle.normal.textColor = new Color(1f, 0.95f, 0.6f);
+            buttonStyle = new GUIStyle(GUI.skin.button) { fontSize = 18, fontStyle = FontStyle.Bold };
+        }
+    }
+}
