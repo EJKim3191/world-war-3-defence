@@ -54,16 +54,17 @@ namespace WW3D
         public const float FirstWaveDelay = 5f;
         public const float WaveDuration = 25f;
         public const int EnemiesPerWave = 40;
-        public const float SpawnInterval = 0.12f;
+        public const float SpawnInterval = 0.8f;   // between squads
+        public const int SquadMin = 4, SquadMax = 7;
         public const int CapitalMaxHp = 100;
-        public const float CapitalRadius = 0.9f;
+        public const float CapitalRadius = 1.3f;
 
         public static bool IsBossWave(int wave) => wave % 5 == 0;
         public static bool IsArmoredWave(int wave) => wave % 4 == 3;
         public static float EnemyHp(int wave) => 8f * Mathf.Pow(1.18f, wave - 1);
         /// <summary>Hostile borders grow over time: 1 front for waves 1-4, 2 for 5-8, ... up to 4.</summary>
         public static int FrontsForWave(int wave) => Mathf.Min(4, 1 + (wave - 1) / 4);
-        public static readonly string[] FrontNames = { "북쪽", "동쪽", "서쪽", "남쪽" };
+        public static readonly string[] FrontNames = { "정면", "우측", "좌측", "측면" };
 
         public static float Range(UnitType t, int tier) => Units[(int)t].range * (1f + 0.1f * tier);
         public static float Damage(UnitType t, int tier) => Units[(int)t].damage * TierDamageMul[tier];

@@ -19,7 +19,9 @@ namespace WW3D
         static readonly Color BossColor = new Color(0.2f, 0.05f, 0.05f);
 
         float speed;
-        Vector3 goal;
+        Vector3[] path;
+        int waypoint;
+        Vector3 offset; // keeps a squad spread out across the road
         GameObject soldier, tank;
         Transform hpBar, hpFill;
         static Transform camT;
@@ -45,22 +47,24 @@ namespace WW3D
             return e;
         }
 
-        public void Init(Vector3 start, Vector3 target, float hp, float moveSpeed, bool armored, bool boss, int spawnId)
+        public void Init(Vector3[] lane, Vector3 spread, float hp, float moveSpeed, bool armored, bool boss, int spawnId)
         {
-            transform.position = start;
+            path = lane;
+            offset = spread;
+            waypoint = 1;
+            transform.position = lane[0] + offset;
             MaxHp = Hp = hp;
             speed = moveSpeed;
             Armored = armored;
             Boss = boss;
             SpawnId = spawnId;
-            goal = target;
             CapitalDamage = boss ? 30 : armored ? 3 : 1;
             soldier.SetActive(!armored);
             tank.SetActive(armored);
             foreach (Transform part in tank.transform) Shapes.SetColor(part.gameObject, boss ? BossColor : TankColor);
             float size = boss ? 2f : 1f;
             transform.localScale = new Vector3(size, size, size);
-            Vector3 dir = goal - start;
+            Vector3 dir = lane[1] - lane[0];
             dir.y = 0;
             if (dir.sqrMagnitude > 0.001f) transform.rotation = Quaternion.LookRotation(dir);
             UpdateBar();
@@ -70,11 +74,22 @@ namespace WW3D
         void Update()
         {
             if (!GameManager.I.Playing) return;
-            float mul = GameManager.I.Terrain.SpeedMul(transform.position);
-            transform.position = Vector3.MoveTowards(transform.position, goal, speed * mul * Time.deltaTime);
-            Vector3 d = transform.position - goal;
-            d.y = 0;
-            if (d.sqrMagnitude <= GameConfig.CapitalRadius * GameConfig.CapitalRadius)
+            var terrain = GameManager.I.Terrain;
+            bool last = waypoint == path.Length - 1;
+            Vector3 target = path[waypoint] + (last ? Vector3.zero : offset); // converge on the city
+            Vector3 pos = transform.position;
+            pos.y = 0f;
+            target.y = 0f;
+            Vector3 next = Vector3.MoveTowards(pos, target, speed * terrain.SpeedMul(pos) * Time.deltaTime);
+            Vector3 step = next - pos;
+            if (step.sqrMagnitude > 1e-6f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(step), 0.2f);
+            next.y = terrain.WalkHeight(next);
+            transform.position = next;
+
+            if (!last && (next - new Vector3(target.x, next.y, target.z)).sqrMagnitude < 0.04f) waypoint++;
+            Vector3 toCity = next - BattleTerrain.CityPos;
+            toCity.y = 0f;
+            if (toCity.sqrMagnitude <= GameConfig.CapitalRadius * GameConfig.CapitalRadius)
                 GameManager.I.OnEnemyReachedCapital(this);
         }
 

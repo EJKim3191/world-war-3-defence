@@ -34,10 +34,9 @@ namespace WW3D
 
         enum State { Idle, Playing, Won, Lost }
 
-        const int Cols = 7, Rows = 5;
+        const int Cols = 7, Rows = 4;
         const float SlotSpacing = 1.8f;
-        const float HalfX = 12f, HalfZ = 8f;       // playable field
-        const float SpawnX = 13.5f, SpawnZ = 9.5f; // just outside it
+        const float GridFrontZ = -0.4f;              // our unit grid sits between the sandbags and the city
         const float GuiRefHeight = 720f, TopBar = 44f, BottomBar = 76f;
 
         readonly List<Enemy> enemies = new List<Enemy>();
@@ -50,7 +49,8 @@ namespace WW3D
         GameObject battleRoot;
         Transform terrainRoot;
         Transform[] slotMarkers;
-        int capitalSlot;
+        Transform city;
+        int capitalSlot = -1;
         BattleSetup setup = new BattleSetup();
         Vector3[] slotPos;
         Unit[] slots;
@@ -109,26 +109,34 @@ namespace WW3D
             }
         }
 
-        /// <summary>Tilted orthographic "quarter view" so the whole battlefield stays readable.</summary>
+        /// <summary>45-degree perspective view from behind our lines, looking out at the incoming armies.</summary>
         void SetBattleCamera()
         {
-            cam.orthographic = true;
-            cam.orthographicSize = 7.8f;
-            var rot = Quaternion.Euler(55f, 0f, 0f);
+            cam.orthographic = false;
+            cam.fieldOfView = 42f;
+            var rot = Quaternion.Euler(45f, 0f, 0f);
             cam.transform.rotation = rot;
-            cam.transform.position = new Vector3(0, 0, 0.8f) + rot * new Vector3(0, 0, -40f);
+            cam.transform.position = new Vector3(0, 0, -0.5f) + rot * new Vector3(0, 0, -23f);
             cam.nearClipPlane = 0.3f;
-            cam.farClipPlane = 100f;
-            cam.backgroundColor = new Color(0.1f, 0.12f, 0.1f);
+            cam.farClipPlane = 120f;
+            var sky = new Color(0.62f, 0.7f, 0.78f);
+            cam.backgroundColor = sky;
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Linear;
+            RenderSettings.fogColor = sky;
+            RenderSettings.fogStartDistance = 28f;
+            RenderSettings.fogEndDistance = 55f;
         }
+
+        Vector3 SlotWorld(int i) => slotPos[i] + Vector3.up * Terrain.Height(slotPos[i]);
 
         void BuildTerrain()
         {
             for (int i = terrainRoot.childCount - 1; i >= 0; i--) Destroy(terrainRoot.GetChild(i).gameObject);
-            Terrain.Build(terrainRoot, setup.seed, setup.biome, slotPos, capitalSlot, HalfX, HalfZ);
+            Terrain.Build(terrainRoot, setup.seed, setup.biome, setup.fronts, slotPos);
             for (int i = 0; i < slotMarkers.Length; i++)
-                if (slotMarkers[i] != null)
-                    slotMarkers[i].localPosition = slotPos[i] + Vector3.up * (Terrain.HillSlots[i] ? 0.51f : 0.03f);
+                slotMarkers[i].position = SlotWorld(i) + Vector3.up * 0.03f;
+            city.position = BattleTerrain.CityPos;
         }
 
         void BuildBoard()
@@ -143,22 +151,31 @@ namespace WW3D
             terrainRoot = new GameObject("Terrain").transform;
             terrainRoot.SetParent(battleRoot.transform, false);
 
-            // The city in the centre cell
+            // Our city at the near edge of the field
+            city = new GameObject("City").transform;
+            city.SetParent(board, false);
             var wall = new Color(0.3f, 0.32f, 0.38f);
-            Shapes.Prim(PrimitiveType.Cube, "CityBase", board, wall, new Vector3(0, 0.15f, 0), new Vector3(1.6f, 0.3f, 1.6f));
-            Shapes.Prim(PrimitiveType.Cube, "Tower1", board, new Color(0.55f, 0.58f, 0.65f), new Vector3(-0.35f, 0.7f, 0.3f), new Vector3(0.5f, 1.0f, 0.5f));
-            Shapes.Prim(PrimitiveType.Cube, "Tower2", board, new Color(0.6f, 0.62f, 0.7f), new Vector3(0.35f, 0.55f, -0.2f), new Vector3(0.5f, 0.7f, 0.5f));
-            Shapes.Prim(PrimitiveType.Cylinder, "Hq", board, new Color(0.95f, 0.8f, 0.3f), new Vector3(0.3f, 0.9f, 0.4f), new Vector3(0.35f, 0.6f, 0.35f));
+            Shapes.Prim(PrimitiveType.Cube, "CityBase", city, wall, new Vector3(0, 0.15f, 0), new Vector3(3.2f, 0.3f, 1.8f));
+            Shapes.Prim(PrimitiveType.Cube, "Tower1", city, new Color(0.55f, 0.58f, 0.65f), new Vector3(-0.9f, 0.9f, 0.2f), new Vector3(0.7f, 1.5f, 0.7f));
+            Shapes.Prim(PrimitiveType.Cube, "Tower2", city, new Color(0.6f, 0.62f, 0.7f), new Vector3(0.9f, 0.7f, -0.1f), new Vector3(0.8f, 1.1f, 0.8f));
+            Shapes.Prim(PrimitiveType.Cylinder, "Hq", city, new Color(0.95f, 0.8f, 0.3f), new Vector3(0, 1.1f, 0.3f), new Vector3(0.6f, 0.95f, 0.6f));
+            Shapes.Prim(PrimitiveType.Cube, "Flag", city, new Color(0.2f, 0.4f, 0.9f), new Vector3(0.35f, 2.35f, 0.3f), new Vector3(0.6f, 0.35f, 0.04f));
 
-            // Red strips along the field edges show which borders are attacking this wave
+            // Red beacons at the lane entrances show which fronts are attacking this wave
             var warn = new Color(0.9f, 0.1f, 0.08f);
-            frontWarnings = new[]
+            frontWarnings = new GameObject[4];
+            for (int f = 0; f < 4; f++)
             {
-                Shapes.Prim(PrimitiveType.Cube, "FrontNorth", board, warn, new Vector3(0, 0.05f, HalfZ), new Vector3(HalfX * 2, 0.05f, 0.35f), false),
-                Shapes.Prim(PrimitiveType.Cube, "FrontEast", board, warn, new Vector3(HalfX, 0.05f, 0), new Vector3(0.35f, 0.05f, HalfZ * 2), false),
-                Shapes.Prim(PrimitiveType.Cube, "FrontWest", board, warn, new Vector3(-HalfX, 0.05f, 0), new Vector3(0.35f, 0.05f, HalfZ * 2), false),
-                Shapes.Prim(PrimitiveType.Cube, "FrontSouth", board, warn, new Vector3(0, 0.05f, -HalfZ), new Vector3(HalfX * 2, 0.05f, 0.35f), false),
-            };
+                frontWarnings[f] = new GameObject($"Front{f}");
+                frontWarnings[f].transform.SetParent(board, false);
+                for (int m = 0; m < (f == 3 ? 2 : 1); m++)
+                {
+                    Vector3 entry = BattleTerrain.LanePath(f, m == 1)[0];
+                    entry = Vector3.MoveTowards(entry, BattleTerrain.LanePath(f, m == 1)[1], 3f);
+                    Shapes.Prim(PrimitiveType.Cylinder, "Beacon", frontWarnings[f].transform, warn, entry + Vector3.up * 1.5f, new Vector3(0.25f, 1.5f, 0.25f), false);
+                    Shapes.Prim(PrimitiveType.Sphere, "Light", frontWarnings[f].transform, new Color(1f, 0.3f, 0.2f), entry + Vector3.up * 3.2f, Vector3.one * 0.6f, false);
+                }
+            }
 
             slotPos = new Vector3[Cols * Rows];
             slots = new Unit[slotPos.Length];
@@ -167,10 +184,8 @@ namespace WW3D
             for (int c = 0; c < Cols; c++)
             {
                 int i = r * Cols + c;
-                var p = new Vector3((c - (Cols - 1) / 2f) * SlotSpacing, 0, (r - (Rows - 1) / 2f) * SlotSpacing);
-                slotPos[i] = p;
-                if (p == Vector3.zero) { capitalSlot = i; continue; }
-                slotMarkers[i] = Shapes.Prim(PrimitiveType.Cube, "Slot", board, new Color(0.2f, 0.22f, 0.2f), p + Vector3.up * 0.03f,
+                slotPos[i] = new Vector3((c - (Cols - 1) / 2f) * SlotSpacing, 0, GridFrontZ - (Rows - 1 - r) * SlotSpacing);
+                slotMarkers[i] = Shapes.Prim(PrimitiveType.Cube, "Slot", board, new Color(0.2f, 0.22f, 0.2f), slotPos[i] + Vector3.up * 0.03f,
                     new Vector3(1.45f, 0.02f, 1.45f), false).transform;
             }
 
@@ -221,8 +236,7 @@ namespace WW3D
                 spawnTimer -= dt;
                 if (spawnTimer <= 0f)
                 {
-                    SpawnEnemy();
-                    spawnLeft--;
+                    SpawnSquad();
                     spawnTimer = GameConfig.SpawnInterval;
                 }
             }
@@ -249,26 +263,24 @@ namespace WW3D
                 : $"웨이브 {wave}") + front);
         }
 
-        void SpawnEnemy()
+        void SpawnSquad()
         {
-            var e = enemyPool.Count > 0 ? enemyPool.Pop() : Enemy.Create(enemyRoot);
             bool boss = IsBossWave(wave);
             bool armored = boss || GameConfig.IsArmoredWave(wave);
+            int front = setup.fronts[Random.Range(0, ActiveFronts(wave))];
+            Vector3[] lane = BattleTerrain.LanePath(front, Random.value < 0.5f);
+            int size = boss ? 1 : Mathf.Min(spawnLeft, Random.Range(GameConfig.SquadMin, GameConfig.SquadMax + 1));
             float hp = GameConfig.EnemyHp(wave) * setup.hpMul * (boss ? 30f : armored ? 1.5f : 1f);
-            float speed = boss ? 0.6f : armored ? 1.0f : 1.5f;
-            e.Init(SpawnPoint(setup.fronts[Random.Range(0, ActiveFronts(wave))]), Vector3.zero, hp, speed, armored, boss, ++spawnIdCounter);
-            enemies.Add(e);
-        }
-
-        static Vector3 SpawnPoint(int front)
-        {
-            switch (front)
+            float speed = boss ? 0.8f : armored ? 1.3f : 1.9f;
+            for (int k = 0; k < size; k++)
             {
-                case 0: return new Vector3(Random.Range(-10f, 10f), 0, SpawnZ);   // north
-                case 1: return new Vector3(SpawnX, 0, Random.Range(-6f, 6f));     // east
-                case 2: return new Vector3(-SpawnX, 0, Random.Range(-6f, 6f));    // west
-                default: return new Vector3(Random.Range(-10f, 10f), 0, -SpawnZ); // south
+                var e = enemyPool.Count > 0 ? enemyPool.Pop() : Enemy.Create(enemyRoot);
+                // Spread the squad across and along the road so it reads as a marching column.
+                var spread = new Vector3(Random.Range(-1.1f, 1.1f), 0, Random.Range(-0.6f, 1.6f) + k * 0.5f);
+                e.Init(lane, spread, hp, speed * Random.Range(0.92f, 1.08f), armored, boss, ++spawnIdCounter);
+                enemies.Add(e);
             }
+            spawnLeft -= size;
         }
 
         bool IsBossWave(int w) => GameConfig.IsBossWave(w) || w == setup.finalWave;
@@ -376,7 +388,7 @@ namespace WW3D
         void PlaceUnit(int slot, UnitType type, int tier)
         {
             RemoveUnit(slot);
-            slots[slot] = Unit.Create(unitRoot, type, tier, slotPos[slot], Terrain.HillSlots[slot]);
+            slots[slot] = Unit.Create(unitRoot, type, tier, SlotWorld(slot), Terrain.HillSlots[slot]);
         }
 
         void RemoveUnit(int slot)
@@ -426,19 +438,20 @@ namespace WW3D
         {
             selected = slot;
             selectionRing.gameObject.SetActive(slot >= 0);
-            if (slot >= 0) selectionRing.position = slotPos[slot] + Vector3.up * (Terrain.HillSlots[slot] ? 0.52f : 0.04f);
+            if (slot >= 0) selectionRing.position = SlotWorld(slot) + Vector3.up * 0.04f;
         }
 
         void HandleBoardClick(Vector2 screenPos)
         {
-            // Intersect the click ray with the ground plane (y = 0); no colliders needed.
-            Ray ray = cam.ScreenPointToRay(new Vector3(screenPos.x, screenPos.y, 0f));
-            if (Mathf.Abs(ray.direction.y) < 1e-4f) return;
-            Vector3 w = ray.origin + ray.direction * (-ray.origin.y / ray.direction.y);
+            // Pick the slot whose centre is closest on screen (works on hills and in perspective).
             int hit = -1;
+            float best = 45f * 45f * (Screen.height / GuiRefHeight) * (Screen.height / GuiRefHeight);
             for (int i = 0; i < slotPos.Length; i++)
-                if (Mathf.Abs(w.x - slotPos[i].x) < 0.85f && Mathf.Abs(w.z - slotPos[i].z) < 0.85f) { hit = i; break; }
-
+            {
+                Vector3 sp = cam.WorldToScreenPoint(SlotWorld(i));
+                float d = ((Vector2)sp - screenPos).sqrMagnitude;
+                if (sp.z > 0 && d < best) { best = d; hit = i; }
+            }
             if (hit < 0 || hit == selected || IsCapitalSlot(hit)) { Select(-1); return; }
             if (slots[hit] != null) { Select(hit); return; }
             if (selected >= 0)
@@ -446,7 +459,7 @@ namespace WW3D
                 // Move the selected unit into the empty slot.
                 slots[hit] = slots[selected];
                 slots[selected] = null;
-                slots[hit].Place(slotPos[hit], Terrain.HillSlots[hit]);
+                slots[hit].Place(SlotWorld(hit), Terrain.HillSlots[hit]);
             }
             Select(-1);
         }

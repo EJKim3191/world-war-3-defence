@@ -98,6 +98,7 @@ namespace WW3D
             cam.transform.rotation = Quaternion.identity;
             cam.transform.position = new Vector3(0, 0, -10);
             cam.backgroundColor = Ocean;
+            RenderSettings.fog = false;
             Refresh();
         }
 

@@ -52,7 +52,7 @@ namespace WW3D
 
         public void Place(Vector3 slot, bool onHill)
         {
-            transform.position = slot + Vector3.up * (onHill ? 0.5f : 0f);
+            transform.position = slot; // already at ground height
             range = GameConfig.Range(Type, Tier) * (onHill ? BattleTerrain.HillRangeMul : 1f);
         }
 
