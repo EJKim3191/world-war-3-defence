@@ -12,7 +12,7 @@ namespace WW3D
     public class BattleSetup
     {
         public string title = "방어전";
-        public int finalWave = setup.finalWave;
+        public int finalWave = GameConfig.FinalWave;
         public float hpMul = 1f;
         public int bonusGold;
         /// <summary>Directions enemies come from (0 N, 1 E, 2 W, 3 S), in the order they open.</summary>
