@@ -44,23 +44,26 @@ namespace WW3D
         public const int StartGold = 100;
         public const int SummonBaseCost = 20;
         public const int SummonCostStep = 1;
-        public const int KillReward = 2;
+        public const int KillReward = 1;
         public const int BossReward = 60;
-        public const int WaveStartBonus = 10;
+        public const int WaveStartBonus = 20;
         public const int SellBase = 10;
 
-        // Waves
+        // Waves (siege: enemies march from the borders toward the capital)
         public const int FinalWave = 20;
         public const float FirstWaveDelay = 5f;
         public const float WaveDuration = 25f;
-        public const int EnemiesPerWave = 20;
-        public const float SpawnInterval = 0.5f;
-        public const int EnemyLimit = 70;   // lose when this many (weighted) enemies are alive
-        public const int BossWeight = 10;
+        public const int EnemiesPerWave = 40;
+        public const float SpawnInterval = 0.12f;
+        public const int CapitalMaxHp = 100;
+        public const float CapitalRadius = 0.9f;
 
         public static bool IsBossWave(int wave) => wave % 5 == 0;
         public static bool IsArmoredWave(int wave) => wave % 4 == 3;
-        public static float EnemyHp(int wave) => 18f * Mathf.Pow(1.2f, wave - 1);
+        public static float EnemyHp(int wave) => 8f * Mathf.Pow(1.18f, wave - 1);
+        /// <summary>Hostile borders grow over time: 1 front for waves 1-4, 2 for 5-8, ... up to 4.</summary>
+        public static int FrontsForWave(int wave) => Mathf.Min(4, 1 + (wave - 1) / 4);
+        public static readonly string[] FrontNames = { "북쪽", "동쪽", "서쪽", "남쪽" };
 
         public static float Range(UnitType t, int tier) => Units[(int)t].range * (1f + 0.1f * tier);
         public static float Damage(UnitType t, int tier) => Units[(int)t].damage * TierDamageMul[tier];

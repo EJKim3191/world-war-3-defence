@@ -12,8 +12,11 @@ namespace WW3D
         public int SpawnId { get; private set; }
         public bool Alive => Hp > 0f && gameObject.activeSelf;
 
+        /// <summary>Damage dealt to the capital on arrival.</summary>
+        public int CapitalDamage { get; private set; }
+
         float speed;
-        int waypoint;
+        Vector3 goal;
         SpriteRenderer body;
         Transform hpFill;
 
@@ -33,7 +36,7 @@ namespace WW3D
             return e;
         }
 
-        public void Init(Vector3 start, float hp, float moveSpeed, bool armored, bool boss, int spawnId)
+        public void Init(Vector3 start, Vector3 target, float hp, float moveSpeed, bool armored, bool boss, int spawnId)
         {
             transform.position = start;
             MaxHp = Hp = hp;
@@ -41,7 +44,8 @@ namespace WW3D
             Armored = armored;
             Boss = boss;
             SpawnId = spawnId;
-            waypoint = 1;
+            goal = target;
+            CapitalDamage = boss ? 30 : armored ? 3 : 1;
             float size = boss ? 1.2f : armored ? 0.7f : 0.5f;
             transform.localScale = new Vector3(size, size, 1);
             body.color = boss ? new Color(0.25f, 0.05f, 0.05f) : armored ? new Color(0.55f, 0.15f, 0.15f) : new Color(0.9f, 0.3f, 0.3f);
@@ -52,11 +56,9 @@ namespace WW3D
         void Update()
         {
             if (!GameManager.I.Playing) return;
-            var path = GameManager.I.Path;
-            Vector3 target = path[waypoint];
-            transform.position = Vector3.MoveTowards(transform.position, target, speed * Time.deltaTime);
-            if ((transform.position - target).sqrMagnitude < 0.0001f)
-                waypoint = (waypoint + 1) % path.Length;
+            transform.position = Vector3.MoveTowards(transform.position, goal, speed * Time.deltaTime);
+            if ((transform.position - goal).sqrMagnitude <= GameConfig.CapitalRadius * GameConfig.CapitalRadius)
+                GameManager.I.OnEnemyReachedCapital(this);
         }
 
         public void TakeDamage(float dmg, bool antiArmor)

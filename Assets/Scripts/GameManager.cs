@@ -4,19 +4,20 @@ using UnityEngine;
 namespace WW3D
 {
     /// <summary>
-    /// Battle prototype: summon random units, merge 3 of a kind into a random unit of the next tier,
-    /// and survive waves of enemies circling the board. Lose when too many enemies are alive at once.
+    /// Siege battle prototype: the capital sits in the middle, enemies swarm in from hostile borders.
+    /// Summon random units around the capital, merge 3 of a kind into a random unit of the next tier,
+    /// and survive every wave. Lose when the capital's HP reaches 0.
     /// </summary>
     public class GameManager : MonoBehaviour
     {
         public static GameManager I { get; private set; }
-        public Vector3[] Path { get; private set; }
         public bool Playing => state == State.Playing;
 
         enum State { Playing, Won, Lost }
 
-        const int Cols = 7, Rows = 3;
-        const float SlotSpacing = 2f;
+        const int Cols = 7, Rows = 5;
+        const float SlotSpacing = 1.6f;
+        const float SpawnX = 11.5f, SpawnY = 7f;
         const float GuiRefHeight = 720f, TopBar = 44f, BottomBar = 76f;
 
         readonly List<Enemy> enemies = new List<Enemy>();
@@ -29,9 +30,10 @@ namespace WW3D
         Vector3[] slotPos;
         Unit[] slots;
         Transform selectionRing;
+        GameObject[] frontWarnings;
 
         State state;
-        int gold, wave, summonCount, spawnLeft, spawnIdCounter, enemyWeight, selected = -1;
+        int gold, wave, summonCount, spawnLeft, spawnIdCounter, capitalHp, selected = -1;
         float waveTimer, spawnTimer, messageTimer;
         string message = "";
         GUIStyle hudStyle, labelStyle, bigStyle, buttonStyle;
@@ -66,13 +68,19 @@ namespace WW3D
             projectileRoot = new GameObject("Projectiles").transform;
             var board = new GameObject("Board").transform;
 
-            const float px = 8f, py = 4.4f;
-            Path = new[] { new Vector3(-px, py), new Vector3(px, py), new Vector3(px, -py), new Vector3(-px, -py) };
-            var road = new Color(0.36f, 0.30f, 0.22f);
-            SpriteFactory.Create("RoadTop", board, SpriteFactory.Square, road, -10, new Vector3(0, py), new Vector3(2 * px + 1, 1, 1));
-            SpriteFactory.Create("RoadBottom", board, SpriteFactory.Square, road, -10, new Vector3(0, -py), new Vector3(2 * px + 1, 1, 1));
-            SpriteFactory.Create("RoadLeft", board, SpriteFactory.Square, road, -10, new Vector3(-px, 0), new Vector3(1, 2 * py + 1, 1));
-            SpriteFactory.Create("RoadRight", board, SpriteFactory.Square, road, -10, new Vector3(px, 0), new Vector3(1, 2 * py + 1, 1));
+            // Capital in the centre cell
+            SpriteFactory.Create("CapitalWall", board, SpriteFactory.Square, new Color(0.15f, 0.2f, 0.35f), -4, Vector3.zero, new Vector3(1.5f, 1.5f, 1));
+            SpriteFactory.Create("Capital", board, SpriteFactory.Circle, new Color(0.95f, 0.8f, 0.3f), -3, Vector3.zero, new Vector3(1.1f, 1.1f, 1));
+
+            // Red bars on the screen edges show which borders are hostile this wave
+            var warn = new Color(1f, 0.15f, 0.1f, 0.35f);
+            frontWarnings = new[]
+            {
+                SpriteFactory.Create("FrontNorth", board, SpriteFactory.Square, warn, -9, new Vector3(0, 5.1f), new Vector3(24, 0.4f, 1)).gameObject,
+                SpriteFactory.Create("FrontEast", board, SpriteFactory.Square, warn, -9, new Vector3(10.8f, 0), new Vector3(0.4f, 12, 1)).gameObject,
+                SpriteFactory.Create("FrontWest", board, SpriteFactory.Square, warn, -9, new Vector3(-10.8f, 0), new Vector3(0.4f, 12, 1)).gameObject,
+                SpriteFactory.Create("FrontSouth", board, SpriteFactory.Square, warn, -9, new Vector3(0, -4.7f), new Vector3(24, 0.4f, 1)).gameObject,
+            };
 
             slotPos = new Vector3[Cols * Rows];
             slots = new Unit[slotPos.Length];
@@ -81,11 +89,12 @@ namespace WW3D
             {
                 var p = new Vector3((c - (Cols - 1) / 2f) * SlotSpacing, (r - (Rows - 1) / 2f) * SlotSpacing);
                 slotPos[r * Cols + c] = p;
-                SpriteFactory.Create("Slot", board, SpriteFactory.Square, new Color(0, 0, 0, 0.25f), -5, p, new Vector3(1.6f, 1.6f, 1));
+                if (p == Vector3.zero) continue; // the capital's cell
+                SpriteFactory.Create("Slot", board, SpriteFactory.Square, new Color(0, 0, 0, 0.25f), -5, p, new Vector3(1.4f, 1.4f, 1));
             }
 
             selectionRing = SpriteFactory.Create("Selection", board, SpriteFactory.Square, new Color(1f, 0.9f, 0.2f), 1,
-                Vector3.zero, new Vector3(1.45f, 1.45f, 1)).transform;
+                Vector3.zero, new Vector3(1.3f, 1.3f, 1)).transform;
             selectionRing.gameObject.SetActive(false);
         }
 
@@ -101,9 +110,10 @@ namespace WW3D
             wave = 0;
             summonCount = 0;
             spawnLeft = 0;
-            enemyWeight = 0;
+            capitalHp = GameConfig.CapitalMaxHp;
+            SetFronts(0);
             waveTimer = GameConfig.FirstWaveDelay;
-            ShowMessage("유닛을 소환해서 방어선을 준비하세요 (Space: 소환)");
+            ShowMessage("수도 주변에 유닛을 소환해 방어선을 준비하세요 (Space: 소환)");
         }
 
         // ---------------------------------------------------------------- loop
@@ -131,7 +141,7 @@ namespace WW3D
                 }
             }
 
-            if (enemyWeight >= GameConfig.EnemyLimit) state = State.Lost;
+            if (capitalHp <= 0) state = State.Lost;
             else if (wave >= GameConfig.FinalWave && spawnLeft == 0 && enemies.Count == 0) state = State.Won;
         }
 
@@ -142,9 +152,13 @@ namespace WW3D
             spawnLeft = GameConfig.IsBossWave(wave) ? 1 : GameConfig.EnemiesPerWave;
             spawnTimer = 0f;
             gold += GameConfig.WaveStartBonus;
-            ShowMessage(GameConfig.IsBossWave(wave) ? $"웨이브 {wave}: 보스 등장!"
+            int fronts = GameConfig.FrontsForWave(wave);
+            bool newFront = fronts > GameConfig.FrontsForWave(wave - 1) && wave > 1;
+            SetFronts(fronts);
+            string front = newFront ? $" / {GameConfig.FrontNames[fronts - 1]} 국경에서도 침공 시작!" : "";
+            ShowMessage((GameConfig.IsBossWave(wave) ? $"웨이브 {wave}: 보스 등장!"
                 : GameConfig.IsArmoredWave(wave) ? $"웨이브 {wave}: 기갑 부대 (대전차병이 효과적)"
-                : $"웨이브 {wave}");
+                : $"웨이브 {wave}") + front);
         }
 
         void SpawnEnemy()
@@ -153,10 +167,25 @@ namespace WW3D
             bool boss = GameConfig.IsBossWave(wave);
             bool armored = boss || GameConfig.IsArmoredWave(wave);
             float hp = GameConfig.EnemyHp(wave) * (boss ? 30f : armored ? 1.5f : 1f);
-            float speed = boss ? 0.9f : armored ? 1.1f : 1.6f;
-            e.Init(Path[0], hp, speed, armored, boss, ++spawnIdCounter);
+            float speed = boss ? 0.6f : armored ? 1.0f : 1.5f;
+            e.Init(SpawnPoint(Random.Range(0, GameConfig.FrontsForWave(wave))), Vector3.zero, hp, speed, armored, boss, ++spawnIdCounter);
             enemies.Add(e);
-            enemyWeight += boss ? GameConfig.BossWeight : 1;
+        }
+
+        static Vector3 SpawnPoint(int front)
+        {
+            switch (front)
+            {
+                case 0: return new Vector3(Random.Range(-9f, 9f), SpawnY);   // north
+                case 1: return new Vector3(SpawnX, Random.Range(-5f, 5f));   // east
+                case 2: return new Vector3(-SpawnX, Random.Range(-5f, 5f));  // west
+                default: return new Vector3(Random.Range(-9f, 9f), -SpawnY); // south
+            }
+        }
+
+        void SetFronts(int count)
+        {
+            for (int i = 0; i < frontWarnings.Length; i++) frontWarnings[i].SetActive(i < count);
         }
 
         // ---------------------------------------------------------------- combat API
@@ -197,10 +226,15 @@ namespace WW3D
             ReleaseEnemy(e);
         }
 
+        public void OnEnemyReachedCapital(Enemy e)
+        {
+            capitalHp = Mathf.Max(0, capitalHp - e.CapitalDamage);
+            ReleaseEnemy(e);
+        }
+
         void ReleaseEnemy(Enemy e)
         {
             if (!enemies.Remove(e)) return;
-            enemyWeight -= e.Boss ? GameConfig.BossWeight : 1;
             e.gameObject.SetActive(false);
             enemyPool.Push(e);
         }
@@ -219,7 +253,7 @@ namespace WW3D
         void Summon()
         {
             if (state != State.Playing) return;
-            int slot = System.Array.IndexOf(slots, null);
+            int slot = FreeSlot();
             if (slot < 0) { ShowMessage("빈 자리가 없어요. 조합하거나 판매하세요."); return; }
             if (gold < SummonCost) { ShowMessage("골드가 부족해요."); return; }
             gold -= SummonCost;
@@ -228,6 +262,15 @@ namespace WW3D
             PlaceUnit(slot, RandomType(), tier);
             if (tier > 0) ShowMessage("행운! 희귀 유닛이 소환됐어요.");
         }
+
+        int FreeSlot()
+        {
+            for (int i = 0; i < slots.Length; i++)
+                if (slots[i] == null && !IsCapitalSlot(i)) return i;
+            return -1;
+        }
+
+        bool IsCapitalSlot(int i) => slotPos[i] == Vector3.zero;
 
         static UnitType RandomType() => (UnitType)Random.Range(0, GameConfig.Units.Length);
 
@@ -292,9 +335,9 @@ namespace WW3D
             Vector3 w = cam.ScreenToWorldPoint(new Vector3(screenPos.x, screenPos.y, 10f));
             int hit = -1;
             for (int i = 0; i < slotPos.Length; i++)
-                if (Mathf.Abs(w.x - slotPos[i].x) < 0.9f && Mathf.Abs(w.y - slotPos[i].y) < 0.9f) { hit = i; break; }
+                if (Mathf.Abs(w.x - slotPos[i].x) < 0.75f && Mathf.Abs(w.y - slotPos[i].y) < 0.75f) { hit = i; break; }
 
-            if (hit < 0 || hit == selected) { Select(-1); return; }
+            if (hit < 0 || hit == selected || IsCapitalSlot(hit)) { Select(-1); return; }
             if (slots[hit] != null) { Select(hit); return; }
             if (selected >= 0)
             {
@@ -337,7 +380,7 @@ namespace WW3D
             GUI.Box(new Rect(0, 0, w, TopBar), GUIContent.none);
             string next = wave < GameConfig.FinalWave ? $"다음 웨이브 {Mathf.CeilToInt(waveTimer)}초" : "마지막 웨이브";
             GUI.Label(new Rect(16, 8, w - 32, 30),
-                $"웨이브 {wave}/{GameConfig.FinalWave}     {next}     골드 {gold}     적 {enemyWeight}/{GameConfig.EnemyLimit}",
+                $"웨이브 {wave}/{GameConfig.FinalWave}     {next}     골드 {gold}     수도 체력 {capitalHp}/{GameConfig.CapitalMaxHp}     공격 전선 {GameConfig.FrontsForWave(Mathf.Max(1, wave))}",
                 hudStyle);
 
             // Bottom buttons
@@ -361,7 +404,7 @@ namespace WW3D
                 var box = new Rect(w / 2 - 200, GuiRefHeight / 2 - 90, 400, 180);
                 GUI.Box(box, GUIContent.none);
                 GUI.Label(new Rect(box.x, box.y + 25, box.width, 40),
-                    state == State.Won ? "승리! 모든 웨이브를 막았어요" : $"패배: 웨이브 {wave}에서 방어선 붕괴", bigStyle);
+                    state == State.Won ? "승리! 모든 웨이브를 막았어요" : $"패배: 웨이브 {wave}에서 수도 함락", bigStyle);
                 if (GUI.Button(new Rect(box.x + 120, box.y + 100, 160, 52), "다시 시작", buttonStyle)) ResetGame();
             }
 
