@@ -93,6 +93,10 @@ namespace WW3D
         void ShowMap()
         {
             mapRoot.SetActive(true);
+            cam.orthographic = true;
+            cam.orthographicSize = 6.2f;
+            cam.transform.rotation = Quaternion.identity;
+            cam.transform.position = new Vector3(0, 0, -10);
             cam.backgroundColor = Ocean;
             Refresh();
         }
@@ -109,6 +113,8 @@ namespace WW3D
                 finalWave = 6 + 2 * c.power,            // 8 to 16 waves
                 hpMul = 0.6f + 0.2f * c.power,
                 bonusGold = Mathf.Min(300, 15 * (OwnedCount() - 1)), // more territory = faster development
+                seed = target * 7919 + 17,                          // each country keeps its own map
+                biome = BattleTerrain.BiomeOf(c.name),
             };
 
             // Counterattacks come from the target's neighbours that are still hostile.

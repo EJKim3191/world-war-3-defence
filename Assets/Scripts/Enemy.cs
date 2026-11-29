@@ -10,28 +10,37 @@ namespace WW3D
         public bool Boss { get; private set; }
         /// <summary>Changes on every spawn so projectiles can tell a recycled enemy apart.</summary>
         public int SpawnId { get; private set; }
+        /// <summary>Damage dealt to the city on arrival.</summary>
+        public int CapitalDamage { get; private set; }
         public bool Alive => Hp > 0f && gameObject.activeSelf;
 
-        /// <summary>Damage dealt to the capital on arrival.</summary>
-        public int CapitalDamage { get; private set; }
+        static readonly Color InfantryColor = new Color(0.8f, 0.25f, 0.22f);
+        static readonly Color TankColor = new Color(0.45f, 0.12f, 0.12f);
+        static readonly Color BossColor = new Color(0.2f, 0.05f, 0.05f);
 
         float speed;
         Vector3 goal;
-        SpriteRenderer body;
-        Transform hpFill;
+        GameObject soldier, tank;
+        Transform hpBar, hpFill;
+        static Transform camT;
 
         public static Enemy Create(Transform parent)
         {
             var go = new GameObject("Enemy");
             go.transform.SetParent(parent, false);
             var e = go.AddComponent<Enemy>();
-            e.body = go.AddComponent<SpriteRenderer>();
-            e.body.sprite = SpriteFactory.Circle;
-            e.body.sortingOrder = 10;
-            SpriteFactory.Create("HpBg", go.transform, SpriteFactory.Square, new Color(0, 0, 0, 0.7f), 11,
-                new Vector3(0, 0.75f, 0), new Vector3(1f, 0.14f, 1));
-            e.hpFill = SpriteFactory.Create("HpFill", go.transform, SpriteFactory.Square, new Color(0.3f, 1f, 0.3f), 12,
-                new Vector3(0, 0.75f, 0), new Vector3(1f, 0.14f, 1)).transform;
+            var t = go.transform;
+            e.soldier = Shapes.Prim(PrimitiveType.Capsule, "Soldier", t, InfantryColor, new Vector3(0, 0.35f, 0), new Vector3(0.3f, 0.35f, 0.3f));
+            e.tank = new GameObject("Tank");
+            e.tank.transform.SetParent(t, false);
+            Shapes.Prim(PrimitiveType.Cube, "Hull", e.tank.transform, TankColor, new Vector3(0, 0.2f, 0), new Vector3(0.6f, 0.3f, 0.9f));
+            Shapes.Prim(PrimitiveType.Cube, "Turret", e.tank.transform, TankColor, new Vector3(0, 0.45f, -0.05f), new Vector3(0.4f, 0.2f, 0.45f));
+            Shapes.Prim(PrimitiveType.Cube, "Gun", e.tank.transform, TankColor, new Vector3(0, 0.45f, 0.4f), new Vector3(0.08f, 0.08f, 0.6f));
+            e.hpBar = new GameObject("HpBar").transform;
+            e.hpBar.SetParent(t, false);
+            e.hpBar.localPosition = new Vector3(0, 1.0f, 0);
+            Shapes.Prim(PrimitiveType.Cube, "HpBg", e.hpBar, Color.black, Vector3.zero, new Vector3(0.7f, 0.08f, 0.02f), false);
+            e.hpFill = Shapes.Prim(PrimitiveType.Cube, "HpFill", e.hpBar, new Color(0.3f, 1f, 0.3f), new Vector3(0, 0, -0.02f), new Vector3(0.7f, 0.08f, 0.02f), false).transform;
             go.SetActive(false);
             return e;
         }
@@ -46,9 +55,14 @@ namespace WW3D
             SpawnId = spawnId;
             goal = target;
             CapitalDamage = boss ? 30 : armored ? 3 : 1;
-            float size = boss ? 1.2f : armored ? 0.7f : 0.5f;
-            transform.localScale = new Vector3(size, size, 1);
-            body.color = boss ? new Color(0.25f, 0.05f, 0.05f) : armored ? new Color(0.55f, 0.15f, 0.15f) : new Color(0.9f, 0.3f, 0.3f);
+            soldier.SetActive(!armored);
+            tank.SetActive(armored);
+            foreach (Transform part in tank.transform) Shapes.SetColor(part.gameObject, boss ? BossColor : TankColor);
+            float size = boss ? 2f : 1f;
+            transform.localScale = new Vector3(size, size, size);
+            Vector3 dir = goal - start;
+            dir.y = 0;
+            if (dir.sqrMagnitude > 0.001f) transform.rotation = Quaternion.LookRotation(dir);
             UpdateBar();
             gameObject.SetActive(true);
         }
@@ -56,9 +70,19 @@ namespace WW3D
         void Update()
         {
             if (!GameManager.I.Playing) return;
-            transform.position = Vector3.MoveTowards(transform.position, goal, speed * Time.deltaTime);
-            if ((transform.position - goal).sqrMagnitude <= GameConfig.CapitalRadius * GameConfig.CapitalRadius)
+            float mul = GameManager.I.Terrain.SpeedMul(transform.position);
+            transform.position = Vector3.MoveTowards(transform.position, goal, speed * mul * Time.deltaTime);
+            Vector3 d = transform.position - goal;
+            d.y = 0;
+            if (d.sqrMagnitude <= GameConfig.CapitalRadius * GameConfig.CapitalRadius)
                 GameManager.I.OnEnemyReachedCapital(this);
+        }
+
+        void LateUpdate()
+        {
+            // Keep the health bar facing the camera regardless of the enemy's heading.
+            if (camT == null && Camera.main != null) camT = Camera.main.transform;
+            if (camT != null) hpBar.rotation = camT.rotation;
         }
 
         public void TakeDamage(float dmg, bool antiArmor)
@@ -73,8 +97,8 @@ namespace WW3D
         void UpdateBar()
         {
             float r = Mathf.Clamp01(Hp / MaxHp);
-            hpFill.localScale = new Vector3(r, 0.14f, 1);
-            hpFill.localPosition = new Vector3(-0.5f + 0.5f * r, 0.75f, 0);
+            hpFill.localScale = new Vector3(0.7f * r, 0.08f, 0.02f);
+            hpFill.localPosition = new Vector3(-0.35f * (1f - r), 0, -0.02f);
         }
     }
 }

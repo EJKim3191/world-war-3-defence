@@ -4,23 +4,22 @@ namespace WW3D
 {
     public class Projectile : MonoBehaviour
     {
-        const float Speed = 18f;
+        const float Speed = 20f;
+        static readonly Vector3 AimOffset = new Vector3(0, 0.4f, 0);
+        static readonly Color Bullet = new Color(1f, 0.95f, 0.5f);
+        static readonly Color Shell = new Color(1f, 0.5f, 0.1f);
+        static readonly Color Rocket = new Color(0.9f, 0.6f, 1f);
 
         Enemy target;
         int targetId;
         Vector3 aim;
         float damage, splash;
         bool antiArmor;
-        SpriteRenderer sr;
 
         public static Projectile Create(Transform parent)
         {
-            var go = new GameObject("Projectile");
-            go.transform.SetParent(parent, false);
+            var go = Shapes.Prim(PrimitiveType.Sphere, "Projectile", parent, Bullet, Vector3.zero, Vector3.one * 0.15f, false);
             var p = go.AddComponent<Projectile>();
-            p.sr = go.AddComponent<SpriteRenderer>();
-            p.sr.sprite = SpriteFactory.Circle;
-            p.sr.sortingOrder = 20;
             go.SetActive(false);
             return p;
         }
@@ -30,13 +29,12 @@ namespace WW3D
             transform.position = from;
             target = t;
             targetId = t.SpawnId;
-            aim = t.transform.position;
+            aim = t.transform.position + AimOffset;
             damage = dmg;
             splash = splashRadius;
             antiArmor = anti;
-            float s = splash > 0 ? 0.3f : 0.15f;
-            transform.localScale = new Vector3(s, s, 1);
-            sr.color = splash > 0 ? new Color(1f, 0.5f, 0.1f) : anti ? new Color(0.9f, 0.6f, 1f) : new Color(1f, 0.95f, 0.5f);
+            transform.localScale = Vector3.one * (splash > 0 ? 0.3f : 0.15f);
+            Shapes.SetColor(gameObject, splash > 0 ? Shell : anti ? Rocket : Bullet);
             gameObject.SetActive(true);
         }
 
@@ -45,7 +43,7 @@ namespace WW3D
         void Update()
         {
             if (!GameManager.I.Playing) return;
-            if (TargetValid) aim = target.transform.position;
+            if (TargetValid) aim = target.transform.position + AimOffset;
             transform.position = Vector3.MoveTowards(transform.position, aim, Speed * Time.deltaTime);
             if ((transform.position - aim).sqrMagnitude > 0.01f) return;
 
