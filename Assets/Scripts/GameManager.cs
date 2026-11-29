@@ -8,12 +8,28 @@ namespace WW3D
     /// Summon random units around the capital, merge 3 of a kind into a random unit of the next tier,
     /// and survive every wave. Lose when the capital's HP reaches 0.
     /// </summary>
+    /// <summary>Parameters of one conquest battle, built by the campaign map.</summary>
+    public class BattleSetup
+    {
+        public string title = "방어전";
+        public int finalWave = setup.finalWave;
+        public float hpMul = 1f;
+        public int bonusGold;
+        /// <summary>Directions enemies come from (0 N, 1 E, 2 W, 3 S), in the order they open.</summary>
+        public readonly List<int> fronts = new List<int>();
+        /// <summary>Who attacks from each front, parallel to <see cref="fronts"/>.</summary>
+        public readonly List<string> frontLabels = new List<string>();
+    }
+
     public class GameManager : MonoBehaviour
     {
         public static GameManager I { get; private set; }
         public bool Playing => state == State.Playing;
+        public bool InBattle => state != State.Idle;
+        /// <summary>Raised when the player leaves a finished battle; true if it was won.</summary>
+        public event System.Action<bool> BattleEnded;
 
-        enum State { Playing, Won, Lost }
+        enum State { Idle, Playing, Won, Lost }
 
         const int Cols = 7, Rows = 5;
         const float SlotSpacing = 1.6f;
@@ -27,6 +43,8 @@ namespace WW3D
 
         Camera cam;
         Transform enemyRoot, unitRoot, projectileRoot;
+        GameObject battleRoot;
+        BattleSetup setup = new BattleSetup();
         Vector3[] slotPos;
         Unit[] slots;
         Transform selectionRing;
@@ -43,7 +61,26 @@ namespace WW3D
             I = this;
             SetupCamera();
             BuildBoard();
+            state = State.Idle;
+            battleRoot.SetActive(false);
+        }
+
+        public void StartBattle(BattleSetup s)
+        {
+            setup = s;
+            if (setup.fronts.Count == 0) { setup.fronts.Add(0); setup.frontLabels.Add("적군"); }
+            battleRoot.SetActive(true);
+            cam.backgroundColor = new Color(0.16f, 0.22f, 0.16f);
             ResetGame();
+        }
+
+        void LeaveBattle()
+        {
+            bool won = state == State.Won;
+            ClearBattle();
+            state = State.Idle;
+            battleRoot.SetActive(false);
+            BattleEnded?.Invoke(won);
         }
 
         void SetupCamera()
@@ -63,10 +100,12 @@ namespace WW3D
 
         void BuildBoard()
         {
+            battleRoot = new GameObject("Battle");
             enemyRoot = new GameObject("Enemies").transform;
             unitRoot = new GameObject("Units").transform;
             projectileRoot = new GameObject("Projectiles").transform;
             var board = new GameObject("Board").transform;
+            foreach (var t in new[] { enemyRoot, unitRoot, projectileRoot, board }) t.SetParent(battleRoot.transform, false);
 
             // Capital in the centre cell
             SpriteFactory.Create("CapitalWall", board, SpriteFactory.Square, new Color(0.15f, 0.2f, 0.35f), -4, Vector3.zero, new Vector3(1.5f, 1.5f, 1));
@@ -98,22 +137,27 @@ namespace WW3D
             selectionRing.gameObject.SetActive(false);
         }
 
-        void ResetGame()
+        void ClearBattle()
         {
             for (int i = enemies.Count - 1; i >= 0; i--) ReleaseEnemy(enemies[i]);
             foreach (var p in allProjectiles) Release(p);
             for (int i = 0; i < slots.Length; i++) RemoveUnit(i);
             Select(-1);
+        }
+
+        void ResetGame()
+        {
+            ClearBattle();
 
             state = State.Playing;
-            gold = GameConfig.StartGold;
+            gold = GameConfig.StartGold + setup.bonusGold;
             wave = 0;
             summonCount = 0;
             spawnLeft = 0;
             capitalHp = GameConfig.CapitalMaxHp;
             SetFronts(0);
             waveTimer = GameConfig.FirstWaveDelay;
-            ShowMessage("수도 주변에 유닛을 소환해 방어선을 준비하세요 (Space: 소환)");
+            ShowMessage($"{setup.title}: 점령한 도시 주변에 유닛을 소환해 반격에 대비하세요 (Space: 소환)");
         }
 
         // ---------------------------------------------------------------- loop
@@ -124,7 +168,7 @@ namespace WW3D
             float dt = Time.deltaTime;
             messageTimer -= dt;
 
-            if (wave < GameConfig.FinalWave)
+            if (wave < setup.finalWave)
             {
                 waveTimer -= dt;
                 if (waveTimer <= 0f) StartNextWave();
@@ -142,21 +186,23 @@ namespace WW3D
             }
 
             if (capitalHp <= 0) state = State.Lost;
-            else if (wave >= GameConfig.FinalWave && spawnLeft == 0 && enemies.Count == 0) state = State.Won;
+            else if (wave >= setup.finalWave && spawnLeft == 0 && enemies.Count == 0) state = State.Won;
         }
 
         void StartNextWave()
         {
             wave++;
             waveTimer = GameConfig.WaveDuration;
-            spawnLeft = GameConfig.IsBossWave(wave) ? 1 : GameConfig.EnemiesPerWave;
+            spawnLeft = IsBossWave(wave) ? 1 : GameConfig.EnemiesPerWave;
             spawnTimer = 0f;
             gold += GameConfig.WaveStartBonus;
-            int fronts = GameConfig.FrontsForWave(wave);
-            bool newFront = fronts > GameConfig.FrontsForWave(wave - 1) && wave > 1;
+            int fronts = ActiveFronts(wave);
+            bool newFront = wave > 1 && fronts > ActiveFronts(wave - 1);
             SetFronts(fronts);
-            string front = newFront ? $" / {GameConfig.FrontNames[fronts - 1]} 국경에서도 침공 시작!" : "";
-            ShowMessage((GameConfig.IsBossWave(wave) ? $"웨이브 {wave}: 보스 등장!"
+            string front = newFront
+                ? $" / {setup.frontLabels[fronts - 1]}이(가) {GameConfig.FrontNames[setup.fronts[fronts - 1]]}에서 참전!"
+                : "";
+            ShowMessage((IsBossWave(wave) ? $"웨이브 {wave}: 보스 등장!"
                 : GameConfig.IsArmoredWave(wave) ? $"웨이브 {wave}: 기갑 부대 (대전차병이 효과적)"
                 : $"웨이브 {wave}") + front);
         }
@@ -164,11 +210,11 @@ namespace WW3D
         void SpawnEnemy()
         {
             var e = enemyPool.Count > 0 ? enemyPool.Pop() : Enemy.Create(enemyRoot);
-            bool boss = GameConfig.IsBossWave(wave);
+            bool boss = IsBossWave(wave);
             bool armored = boss || GameConfig.IsArmoredWave(wave);
-            float hp = GameConfig.EnemyHp(wave) * (boss ? 30f : armored ? 1.5f : 1f);
+            float hp = GameConfig.EnemyHp(wave) * setup.hpMul * (boss ? 30f : armored ? 1.5f : 1f);
             float speed = boss ? 0.6f : armored ? 1.0f : 1.5f;
-            e.Init(SpawnPoint(Random.Range(0, GameConfig.FrontsForWave(wave))), Vector3.zero, hp, speed, armored, boss, ++spawnIdCounter);
+            e.Init(SpawnPoint(setup.fronts[Random.Range(0, ActiveFronts(wave))]), Vector3.zero, hp, speed, armored, boss, ++spawnIdCounter);
             enemies.Add(e);
         }
 
@@ -183,9 +229,14 @@ namespace WW3D
             }
         }
 
+        bool IsBossWave(int w) => GameConfig.IsBossWave(w) || w == setup.finalWave;
+
+        int ActiveFronts(int w) => Mathf.Clamp(GameConfig.FrontsForWave(Mathf.Max(1, w)), 1, setup.fronts.Count);
+
         void SetFronts(int count)
         {
-            for (int i = 0; i < frontWarnings.Length; i++) frontWarnings[i].SetActive(i < count);
+            foreach (var w in frontWarnings) w.SetActive(false);
+            for (int i = 0; i < count; i++) frontWarnings[setup.fronts[i]].SetActive(true);
         }
 
         // ---------------------------------------------------------------- combat API
@@ -359,6 +410,7 @@ namespace WW3D
 
         void OnGUI()
         {
+            if (state == State.Idle) return;
             Event e = Event.current;
             Vector2 rawMouse = e.mousePosition; // read before scaling the GUI matrix
             float s = Screen.height / GuiRefHeight;
@@ -378,9 +430,9 @@ namespace WW3D
 
             // Top HUD
             GUI.Box(new Rect(0, 0, w, TopBar), GUIContent.none);
-            string next = wave < GameConfig.FinalWave ? $"다음 웨이브 {Mathf.CeilToInt(waveTimer)}초" : "마지막 웨이브";
+            string next = wave < setup.finalWave ? $"다음 웨이브 {Mathf.CeilToInt(waveTimer)}초" : "마지막 웨이브";
             GUI.Label(new Rect(16, 8, w - 32, 30),
-                $"웨이브 {wave}/{GameConfig.FinalWave}     {next}     골드 {gold}     수도 체력 {capitalHp}/{GameConfig.CapitalMaxHp}     공격 전선 {GameConfig.FrontsForWave(Mathf.Max(1, wave))}",
+                $"{setup.title}     웨이브 {wave}/{setup.finalWave}     {next}     골드 {gold}     도시 체력 {capitalHp}/{GameConfig.CapitalMaxHp}     전선 {ActiveFronts(wave)}",
                 hudStyle);
 
             // Bottom buttons
@@ -404,8 +456,8 @@ namespace WW3D
                 var box = new Rect(w / 2 - 200, GuiRefHeight / 2 - 90, 400, 180);
                 GUI.Box(box, GUIContent.none);
                 GUI.Label(new Rect(box.x, box.y + 25, box.width, 40),
-                    state == State.Won ? "승리! 모든 웨이브를 막았어요" : $"패배: 웨이브 {wave}에서 수도 함락", bigStyle);
-                if (GUI.Button(new Rect(box.x + 120, box.y + 100, 160, 52), "다시 시작", buttonStyle)) ResetGame();
+                    state == State.Won ? $"{setup.title} 승리! 영토를 확보했어요" : $"패배: 웨이브 {wave}에서 도시 함락", bigStyle);
+                if (GUI.Button(new Rect(box.x + 100, box.y + 100, 200, 52), "세계 지도로", buttonStyle)) LeaveBattle();
             }
 
             // Board clicks and shortcuts (anything the buttons above did not consume)
